@@ -3,8 +3,19 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
+/// Playback position lives in its own object so only the Now Playing screen redraws while it ticks.
 final class PlaybackProgress: ObservableObject {
     @Published var time: Double = 0
+}
+
+/// Equalizer settings live in their own object so dragging a slider doesn't redraw the song lists.
+final class EQState: ObservableObject {
+    @Published var enabled: Bool = UserDefaults.standard.object(forKey: "eqEnabled") as? Bool ?? false
+    @Published var gains: [Float] = {
+        let saved = UserDefaults.standard.array(forKey: "eqGains") as? [Float]
+        if let saved, saved.count == 10 { return saved }
+        return Array(repeating: 0, count: 10)
+    }()
 }
 
 enum RepeatMode: Int { case off, all, one }
@@ -32,20 +43,17 @@ final class PlayerManager: ObservableObject {
     @Published var currentIndex: Int?
     @Published var isPlaying = false
     @Published var duration: Double = 0
-    /// Playback position lives in its own object so only the Now Playing screen redraws while it ticks.
+    @Published var shuffle = false
+    @Published var repeatMode: RepeatMode = .off
+    @Published var errorMessage: String?
+
     let progress = PlaybackProgress()
+    let eqState = EQState()
+
     var currentTime: Double {
         get { progress.time }
         set { progress.time = newValue }
     }
-    @Published var shuffle = false
-    @Published var repeatMode: RepeatMode = .off
-    @Published var eqEnabled: Bool = UserDefaults.standard.object(forKey: "eqEnabled") as? Bool ?? false
-    @Published var eqGains: [Float] = {
-        let saved = UserDefaults.standard.array(forKey: "eqGains") as? [Float]
-        return (saved?.count == 10 ? saved : nil) ?? Array(repeating: 0, count: 10)
-    }()
-    @Published var errorMessage: String?
 
     var currentTrack: Track? {
         guard let i = currentIndex, queue.indices.contains(i) else { return nil }
@@ -71,10 +79,10 @@ final class PlayerManager: ObservableObject {
             b.filterType = .parametric
             b.frequency = f
             b.bandwidth = 1.0
-            b.gain = eqGains[i]
+            b.gain = eqState.gains[i]
             b.bypass = false
         }
-        eq.bypass = !eqEnabled
+        eq.bypass = !eqState.enabled
         engine.connect(node, to: eq, format: nil)
         engine.connect(eq, to: engine.mainMixerNode, format: nil)
         observeSystemEvents()
@@ -121,7 +129,7 @@ final class PlayerManager: ObservableObject {
                 updateNowPlaying()
             }
         } catch {
-            errorMessage = "Can't play \"\(track.title)\"."
+            errorMessage = Lf("Can't play \"%@\".", track.title)
             if autoplay, index + 1 < queue.count { load(index: index + 1, autoplay: true) }
         }
     }
@@ -131,7 +139,7 @@ final class PlayerManager: ObservableObject {
         activateSession()
         if !engine.isRunning {
             do { try engine.start() } catch {
-                errorMessage = "Audio engine error: \(error.localizedDescription)"
+                errorMessage = Lf("Audio engine error: %@", error.localizedDescription)
                 return
             }
         }
@@ -148,7 +156,7 @@ final class PlayerManager: ObservableObject {
         updateNowPlaying()
     }
 
-    func togglePlayPause() { isPlaying ? pause() : play() }
+    func togglePlayPause() { if isPlaying { pause() } else { play() } }
 
     func next(auto: Bool = false) {
         guard !queue.isEmpty, let cur = currentIndex else { return }
@@ -164,7 +172,7 @@ final class PlayerManager: ObservableObject {
         } else if repeatMode == .all || !auto {
             load(index: 0, autoplay: true)
         } else {
-            load(index: 0, autoplay: false)   // end of queue: stop on first track
+            load(index: 0, autoplay: false)   // end of queue: stop on the first track
         }
     }
 
@@ -197,14 +205,14 @@ final class PlayerManager: ObservableObject {
     // MARK: Equalizer
 
     func setGain(_ band: Int, _ value: Float) {
-        guard eqGains.indices.contains(band) else { return }
-        eqGains[band] = value
+        guard eqState.gains.indices.contains(band) else { return }
+        eqState.gains[band] = value
         eq.bands[band].gain = value
-        UserDefaults.standard.set(eqGains, forKey: "eqGains")
+        UserDefaults.standard.set(eqState.gains, forKey: "eqGains")
     }
 
     func setEQEnabled(_ on: Bool) {
-        eqEnabled = on
+        eqState.enabled = on
         eq.bypass = !on
         UserDefaults.standard.set(on, forKey: "eqEnabled")
     }
@@ -234,7 +242,7 @@ final class PlayerManager: ObservableObject {
         node.scheduleSegment(f, startingFrame: clamped, frameCount: remaining, at: nil,
                              completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self, self.generation == gen else { return }
+                guard let self, self.generation == gen else { return }   // ignore callbacks from stopped segments
                 self.next(auto: true)
             }
         }
@@ -256,7 +264,8 @@ final class PlayerManager: ObservableObject {
     private func stopTimer() { timer?.invalidate(); timer = nil }
 
     private func tick() {
-        guard isPlaying, UIApplication.shared.applicationState == .active, let nt = node.lastRenderTime, let pt = node.playerTime(forNodeTime: nt) else { return }
+        guard isPlaying, UIApplication.shared.applicationState == .active,
+              let nt = node.lastRenderTime, let pt = node.playerTime(forNodeTime: nt) else { return }
         let t = (Double(startFrame) + Double(pt.sampleTime)) / pt.sampleRate
         currentTime = min(max(0, t), duration)
     }
@@ -283,7 +292,7 @@ final class PlayerManager: ObservableObject {
             guard let self,
                   let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-            if reason == .oldDeviceUnavailable, self.isPlaying { self.pause() }
+            if reason == .oldDeviceUnavailable, self.isPlaying { self.pause() }   // headphones unplugged
         }
         nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self, let f = self.file else { return }
@@ -297,6 +306,9 @@ final class PlayerManager: ObservableObject {
 
     private func setupRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
+        let commands: [MPRemoteCommand] = [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand,
+                                           c.previousTrackCommand, c.changePlaybackPositionCommand]
+        for cmd in commands { cmd.isEnabled = true }
         c.playCommand.addTarget { [weak self] _ in DispatchQueue.main.async { self?.play() }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in DispatchQueue.main.async { self?.pause() }; return .success }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in DispatchQueue.main.async { self?.togglePlayPause() }; return .success }
@@ -336,8 +348,8 @@ final class PlayerManager: ObservableObject {
         }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: t.title,
-            MPMediaItemPropertyArtist: t.artist,
-            MPMediaItemPropertyAlbumTitle: t.album,
+            MPMediaItemPropertyArtist: t.artistName,
+            MPMediaItemPropertyAlbumTitle: t.albumName,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0

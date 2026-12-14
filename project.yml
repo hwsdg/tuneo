@@ -17,6 +17,8 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UIFileSharingEnabled: true
+        CFBundleLocalizations: [en, vi]
+        NSLocalNetworkUsageDescription: Tuneo uses the local network so you can copy music from your computer over Wi-Fi (WebDAV).
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiredDeviceCapabilities: [arm64]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

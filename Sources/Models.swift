@@ -13,10 +13,31 @@ enum Storage {
 struct Track: Identifiable, Hashable, Codable {
     let id: String            // path relative to the Documents folder
     var title: String
-    var artist: String
-    var album: String
+    var artist: String        // empty = unknown
+    var album: String         // empty = unknown
     var duration: Double
+    var key: String           // pre-computed sort key (cheap sorting on slow phones)
+    var search: String        // pre-computed search text
+
+    init(id: String, title: String, artist: String, album: String, duration: Double) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.key = Track.fold(title)
+        self.search = Track.fold(title + " " + artist + " " + album)
+    }
+
     var url: URL { Storage.documents.appendingPathComponent(id) }
+    var artistName: String { artist.isEmpty ? L("Unknown Artist") : artist }
+    var albumName: String { album.isEmpty ? L("Unknown Album") : album }
+
+    /// Lower-case and accent-insensitive ("Đặng" -> "dang"), so Vietnamese titles sort and search naturally.
+    static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .replacingOccurrences(of: "đ", with: "d")
+    }
 }
 
 struct Playlist: Identifiable, Codable, Hashable {
